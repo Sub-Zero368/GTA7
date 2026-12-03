@@ -233,7 +233,10 @@
       </div>
     </div>
 
-    <button class="mini-btn" id="coop-toggle-btn" style="width:100%;padding:5px">👥 Co-op Tela Dividida: OFF (F2)</button>
+    <div style="display:grid;grid-template-columns:1fr auto;gap:4px">
+      <button class="mini-btn" id="coop-toggle-btn" style="padding:5px">👥 Co-op: OFF (F2)</button>
+      <button class="mini-btn" id="gamepad-cfg-btn" style="padding:5px" title="Mapear botões do controle (G)">🎮 Controles (G)</button>
+    </div>
 
     <div class="env-grid">
       <button class="env-btn" id="mission-btn" title="Corrida ou Carga Aérea (J)">🏁 Missão</button>
@@ -338,6 +341,24 @@
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
         <button class="menu-btn primary" id="start-race-modal-btn" style="padding:10px;font-size:12px">🏁 Corrida de Rua (+R$ 600)</button>
         <button class="menu-btn secondary" id="start-cargo-modal-btn" style="padding:10px;font-size:12px">🚁 Carga Aérea (+R$ 900)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Configurador de Controle (Gamepad Remap) -->
+  <div class="overlay-modal" id="gamepad-modal" style="display:none">
+    <div class="modal-card" style="max-width:480px">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h3 style="margin:0;font-size:18px">🎮 Mapeamento 100% Controle</h3>
+        <button class="mini-btn" id="gp-close-btn" style="padding:5px 10px">✕ Fechar</button>
+      </div>
+      <div id="gp-modal-status" style="font-size:12px;color:#38bdf8;margin-top:4px">
+        Clique em uma ação abaixo e aperte o botão desejado no seu controle.
+      </div>
+      <div class="shop-grid" id="gp-bind-grid" style="max-height:300px;overflow-y:auto;padding-right:2px"></div>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="menu-btn secondary" id="gp-reset-btn" style="padding:9px;font-size:12px">↺ Restaurar Padrão Xbox/PS</button>
+        <button class="menu-btn primary" id="gp-done-btn" style="padding:9px;font-size:12px">✓ Salvar e Voltar</button>
       </div>
     </div>
   </div>
@@ -1013,13 +1034,14 @@
 
     const gunMat = matStd(0x1e293b, null, 0.35, 0.8);
     const rifleGroup = new THREE.Group();
-    makePart(new THREE.BoxGeometry(0.06, 0.10, 0.68), gunMat, 0, -0.02, 0.24, rifleGroup);
-    makePart(new THREE.BoxGeometry(0.05, 0.14, 0.07), gunMat, 0, -0.10, 0.14, rifleGroup);
+    // Cano apontando para -Y local do braço (que vira +Z para frente quando ombro gira -90° em X)
+    makePart(new THREE.BoxGeometry(0.06, 0.68, 0.10), gunMat, 0, -0.26, 0.03, rifleGroup);
+    makePart(new THREE.BoxGeometry(0.05, 0.08, 0.15), gunMat, 0, -0.14, 0.11, rifleGroup);
     armR.hand.add(rifleGroup);
 
     const pistolGroup = new THREE.Group();
-    makePart(new THREE.BoxGeometry(0.05, 0.08, 0.28), gunMat, 0, -0.01, 0.11, pistolGroup);
-    makePart(new THREE.BoxGeometry(0.045, 0.11, 0.06), gunMat, 0, -0.08, 0.03, pistolGroup);
+    makePart(new THREE.BoxGeometry(0.05, 0.28, 0.08), gunMat, 0, -0.12, 0.02, pistolGroup);
+    makePart(new THREE.BoxGeometry(0.045, 0.06, 0.11), gunMat, 0, -0.04, 0.08, pistolGroup);
     pistolGroup.visible = false;
     armR.hand.add(pistolGroup);
 
@@ -1210,12 +1232,21 @@
   }
 
   let wantedLevel = 0;
+  let wantedHeat = 0;
   let wantedDecayTimer = 0;
   const policeCars = [];
+  const policeCops = [];
   for (let i = 0; i < 4; i++) {
     const mesh = makeCarMesh(0x111827, 'police');
     mesh.visible = false;
-    policeCars.push({ mesh, x: CX + 200, y: GY, z: CZ + 200, yaw: 0, speed: 0, active: false, sirenPhase: i * 1.5 });
+    policeCars.push({ idx: i, mesh, x: CX + 200, y: GY, z: CZ + 200, yaw: 0, speed: 0, hp: 140, active: false, sirenPhase: i * 1.5, deployed: false });
+
+    const copRig = createCharacterRig(0x1d4ed8);
+    copRig.root.visible = false;
+    copRig.pistolGroup.visible = true;
+    copRig.rifleGroup.visible = false;
+    scene.add(copRig.root);
+    policeCops.push({ idx: i, rig: copRig, x: 0, y: GY, z: 0, face: 0, hp: 60, active: false, shootCd: 1.2 + i * 0.3 });
   }
 
   function updateWantedStarsHud() {
@@ -1226,23 +1257,50 @@
     $('wanted-stars').innerHTML = html;
   }
 
+  function clearPoliceForce() {
+    wantedLevel = 0;
+    wantedHeat = 0;
+    updateWantedStarsHud();
+    policeCars.forEach(pc => { pc.active = false; pc.deployed = false; pc.mesh.visible = false; });
+    policeCops.forEach(cop => { cop.active = false; cop.rig.root.visible = false; });
+  }
+
+  function reportCrime(heatAmount = 34) {
+    wantedDecayTimer = 24;
+    if (wantedLevel === 0) {
+      wantedHeat += heatAmount;
+      if (wantedHeat < 100) {
+        if (wantedHeat >= 50) showToast('📻 Denúncia recebida pela central... Cuidado!', 1800);
+        return;
+      }
+      wantedHeat = 0;
+      addWantedLevel(1);
+    } else {
+      wantedHeat += heatAmount * 0.65;
+      if (wantedHeat >= 100) {
+        wantedHeat = 0;
+        addWantedLevel(1);
+      }
+    }
+  }
+
   function addWantedLevel(inc = 1) {
     const prev = wantedLevel;
     wantedLevel = clamp(wantedLevel + inc, 0, 5);
-    wantedDecayTimer = 22;
+    wantedDecayTimer = 26;
     updateWantedStarsHud();
     if (wantedLevel > prev) {
-      showToast(`🚨 Procurado: ${wantedLevel} ★ — Viaturas na cola!`);
+      showToast(`🚨 Procurado: ${wantedLevel} ★ — Polícia a caminho!`);
       const needed = Math.min(policeCars.length, wantedLevel);
       for (let i = 0; i < needed; i++) {
         const pc = policeCars[i];
         if (!pc.active) {
           const ang = (i / needed) * Math.PI * 2 + Math.random();
-          const sx = clamp(p.x + Math.cos(ang) * 68, CX - 205, CX + 205);
-          const sz = clamp(p.z + Math.sin(ang) * 68, CZ - 205, CZ + 205);
+          const sx = clamp(p.x + Math.cos(ang) * 78, CX - 205, CX + 205);
+          const sz = clamp(p.z + Math.sin(ang) * 78, CZ - 205, CZ + 205);
           pc.x = sx; pc.z = sz; pc.y = ht(sx, sz);
           pc.yaw = Math.atan2(p.x - sx, p.z - sz);
-          pc.speed = 18; pc.active = true; pc.mesh.visible = true;
+          pc.speed = 18; pc.hp = 140; pc.active = true; pc.deployed = false; pc.mesh.visible = true;
         }
       }
     }
@@ -1340,8 +1398,7 @@
       if (flyingPlane) exitPlane();
       p.set(SPAWN_X, GY, SPAWN_Z);
       vy = 0;
-      wantedLevel = 0;
-      updateWantedStarsHud();
+      clearPoliceForce();
       showToast(`💀 Eliminado por ${attackerName}! Renascendo...`);
     }
   }
@@ -1410,9 +1467,7 @@
     if (wantedLevel === 0) return showToast('ℹ️ Você não está sendo procurado.');
     if (garageData.money < 300) return showToast('❌ Saldo insuficiente (R$ 300)');
     addMoney(-300);
-    wantedLevel = 0;
-    updateWantedStarsHud();
-    policeCars.forEach(pc => { pc.active = false; pc.mesh.visible = false; });
+    clearPoliceForce();
     showToast('🚔 Nível de procurado zerado!');
   });
   $('spawn-fav-btn').addEventListener('click', () => {
@@ -1811,10 +1866,97 @@
   }
 
   /* =========================================================
-     12. ENTRADAS (TECLADO, MOUSE, TOUCH & GAMEPAD)
+     12. ENTRADAS (TECLADO, MOUSE, TOUCH & CONTROLE 100% MAPEÁVEL)
      ========================================================= */
   const keys = {};
   const touchState = { moveX: 0, moveY: 0, gas: false, brake: false, nitro: false, fire: false };
+
+  const DEFAULT_GP_MAP = {
+    jump: 0,      // A / X
+    unstuck: 1,   // B / Círculo
+    interact: 2,  // X / Quadrado (Entrar/Sair carro)
+    weapon: 3,    // Y / Triângulo (Trocar arma)
+    sprint: 4,    // LB / L1 (Correr / Nitro)
+    shop: 5,      // RB / R1 (Loja / Rádio)
+    aim: 6,       // LT / L2 (Mirar / Frear)
+    fire: 7,      // RT / R2 (Atirar / Acelerar)
+    menu: 9,      // Start (Menu)
+    mission: 12,  // D-Pad Cima (Missão)
+    airport: 13,  // D-Pad Baixo (Aeroporto)
+    time: 14,     // D-Pad Esquerda (+4h)
+    weather: 15   // D-Pad Direita (Clima)
+  };
+  const GP_ACTION_LABELS = {
+    jump: '🦘 Pular',
+    interact: '🚗 Entrar / Sair Veículo',
+    weapon: '🔫 Trocar Arma',
+    sprint: '🏃 Correr / 🔥 Nitro',
+    aim: '🎯 Mirar / 🛑 Frear',
+    fire: '💥 Atirar / 🚀 Acelerar',
+    unstuck: '🛟 Destravar / 📯 Buzina',
+    shop: '🛒 Loja / 📻 Rádio',
+    mission: '🏁 Iniciar Missão',
+    airport: '✈️ Ir ao Aeroporto',
+    time: '🕒 Avançar +4h',
+    weather: '🌦️ Mudar Clima',
+    menu: '☰ Abrir Menu'
+  };
+  const GP_BTN_NAMES = {
+    0: 'A / ✕', 1: 'B / ○', 2: 'X / □', 3: 'Y / △',
+    4: 'LB / L1', 5: 'RB / R1', 6: 'LT / L2', 7: 'RT / R2',
+    8: 'Select', 9: 'Start', 10: 'L3', 11: 'R3',
+    12: 'D-Pad ↑', 13: 'D-Pad ↓', 14: 'D-Pad ←', 15: 'D-Pad →'
+  };
+  let gpMap = (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('gta7_gpmap_v1') || 'null');
+      return saved ? { ...DEFAULT_GP_MAP, ...saved } : { ...DEFAULT_GP_MAP };
+    } catch (_) { return { ...DEFAULT_GP_MAP }; }
+  })();
+  let gpModalOpen = false;
+  let gpListeningAction = null;
+  const gpPrevBtns = {};
+
+  function saveGpMap() {
+    try { localStorage.setItem('gta7_gpmap_v1', JSON.stringify(gpMap)); } catch (_) {}
+  }
+
+  function renderGpBindGrid() {
+    const grid = $('gp-bind-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    Object.keys(GP_ACTION_LABELS).forEach(act => {
+      const btnIdx = gpMap[act];
+      const bName = GP_BTN_NAMES[btnIdx] || `Botão ${btnIdx}`;
+      const el = document.createElement('button');
+      el.className = 'shop-item-btn';
+      el.style.borderColor = gpListeningAction === act ? '#fbbf24' : '';
+      el.innerHTML = `${GP_ACTION_LABELS[act]}<br><b style="color:${gpListeningAction === act ? '#fbbf24' : '#38bdf8'}">${gpListeningAction === act ? '⏳ Aperte um botão...' : bName}</b>`;
+      el.onclick = () => {
+        gpListeningAction = act;
+        $('gp-modal-status').textContent = `Aperte agora o botão no controle para: ${GP_ACTION_LABELS[act]}`;
+        renderGpBindGrid();
+      };
+      grid.appendChild(el);
+    });
+  }
+
+  function openGpModal() {
+    gpModalOpen = true;
+    gpListeningAction = null;
+    renderGpBindGrid();
+    $('gamepad-modal').style.display = 'flex';
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+  function closeGpModal() {
+    gpModalOpen = false;
+    gpListeningAction = null;
+    $('gamepad-modal').style.display = 'none';
+  }
+  $('gamepad-cfg-btn').addEventListener('click', openGpModal);
+  $('gp-close-btn').addEventListener('click', closeGpModal);
+  $('gp-done-btn').addEventListener('click', () => { saveGpMap(); closeGpModal(); showToast('🎮 Configuração do controle salva!'); });
+  $('gp-reset-btn').addEventListener('click', () => { gpMap = { ...DEFAULT_GP_MAP }; saveGpMap(); renderGpBindGrid(); showToast('↺ Controles restaurados!'); });
 
   function handleActionInteract() {
     if (flyingPlane) return exitPlane();
@@ -1839,6 +1981,7 @@
     if (e.code === 'KeyH' && drivingCar) SFX.playHorn();
     if (e.code === 'KeyN' && (drivingCar || flyingPlane)) SFX.cycleRadio();
     if (e.code === 'KeyB') shopOpen ? closeShopModal() : openShopModal();
+    if (e.code === 'KeyG') gpModalOpen ? closeGpModal() : openGpModal();
     if (e.code === 'KeyJ') startQuickMission(flyingPlane ? 'cargo' : 'race');
     if (e.code === 'KeyK') $('tp-airport-btn').click();
     if (e.code === 'KeyT') $('time-cycle-btn').click();
@@ -1952,80 +2095,76 @@
 
     // Ruas e Aeroporto
     mmCtx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
-    mmCtx.lineWidth = 3.2;
-    for (const l of L) {
-      let [x1, y1] = toMM(CX + l, CZ - 220), [x2, y2] = toMM(CX + l, CZ + 220);
-      mmCtx.beginPath(); mmCtx.moveTo(x1, y1); mmCtx.lineTo(x2, y2); mmCtx.stroke();
-      [x1, y1] = toMM(CX - 220, CZ + l); [x2, y2] = toMM(CX + 220, CZ + l);
-      mmCtx.beginPath(); mmCtx.moveTo(x1, y1); mmCtx.lineTo(x2, y2); mmCtx.stroke();
-    }
-    const [rx1, ry1] = toMM(295, 0), [rx2, ry2] = toMM(460, 0);
-    mmCtx.beginPath(); mmCtx.moveTo(rx1, ry1); mmCtx.lineTo(rx2, ry2); mmCtx.stroke();
-
-    const [ax1, ay1] = toMM(AX + 22, AZ - 145), [ax2, ay2] = toMM(AX + 22, AZ + 145);
-    mmCtx.strokeStyle = '#38bdf8'; mmCtx.lineWidth = 6.5;
-    mmCtx.beginPath(); mmCtx.moveTo(ax1, ay1); mmCtx.lineTo(ax2, ay2); mmCtx.stroke();
-
-    for (const c of cars) {
-      if (c.destroyed) continue;
-      const [mx, my] = toMM(c.x, c.z);
-      if (Math.hypot(mx, my) > rad) continue;
-      mmCtx.fillStyle = c === drivingCar ? '#fbbf24' : '#94a3b8';
-      mmCtx.beginPath(); mmCtx.arc(mx, my, 2.3, 0, Math.PI * 2); mmCtx.fill();
-    }
-
-    for (const pc of policeCars) {
-      if (!pc.active) continue;
-      const [mx, my] = toMM(pc.x, pc.z);
-      mmCtx.fillStyle = (Math.floor(performance.now() / 160) % 2 === 0) ? '#ef4444' : '#3b82f6';
-      mmCtx.beginPath(); mmCtx.arc(mx, my, 3.6, 0, Math.PI * 2); mmCtx.fill();
-    }
-
-    if (activeMission) {
-      const pt = activeMission.points[activeMission.idx];
-      const [mx, my] = toMM(pt.x, pt.z);
-      const d = Math.hypot(mx, my), cl = Math.min(d, rad - 7);
-      const ux = d > 0.01 ? (mx / d) * cl : 0, uy = d > 0.01 ? (my / d) * cl : 0;
-      mmCtx.fillStyle = '#facc15';
-      mmCtx.beginPath(); mmCtx.arc(ux, uy, 4.8, 0, Math.PI * 2); mmCtx.fill();
-    }
-
-    remotePlayers.forEach(rp => {
-      const [mx, my] = toMM(rp.x, rp.z);
-      mmCtx.fillStyle = '#4ade80';
-      mmCtx.beginPath(); mmCtx.arc(mx, my, 3.5, 0, Math.PI * 2); mmCtx.fill();
-    });
-
-    mmCtx.restore();
-    mmCtx.fillStyle = '#ffffff';
-    mmCtx.beginPath();
-    mmCtx.moveTo(cx, cy - 5.5); mmCtx.lineTo(cx - 4, cy + 4.5); mmCtx.lineTo(cx + 4, cy + 4.5);
-    mmCtx.closePath(); mmCtx.fill();
-  }
-
-  let lastT = performance.now(), netSyncTimer = 0;
-
-  function animate(now) {
-    requestAnimationFrame(animate);
-    const dt = Math.min(0.05, (now - lastT) / 1000);
-    lastT = now;
-
-    // Leitura Gamepad
+    // Leitura 100% Mapeada do Gamepad
     const gps = navigator.getGamepads ? navigator.getGamepads() : [];
-    const gp = gps && gps[0];
+    const gp = gps && Array.from(gps).find(g => g && g.connected);
     let gpMoveX = 0, gpMoveY = 0, gpGas = 0, gpBrake = 0, gpTurbo = false, gpJump = false, gpFire = false;
     if (gp) {
-      $('gp-badge').textContent = '🎮 Controle: Conectado';
-      const dz = v => Math.abs(v) > 0.16 ? v : 0;
-      gpMoveX = dz(gp.axes[0] || 0);
-      gpMoveY = dz(gp.axes[1] || 0);
-      yaw -= dz(gp.axes[2] || 0) * 2.4 * dt;
-      pitch = clamp(pitch + dz(gp.axes[3] || 0) * 1.8 * dt, -0.35, 1.15);
-      gpGas = gp.buttons[7]?.value || 0;
-      gpBrake = gp.buttons[6]?.value || 0;
-      gpTurbo = !!gp.buttons[5]?.pressed;
-      gpJump = !!gp.buttons[0]?.pressed;
-      gpFire = (gp.buttons[7]?.value || 0) > 0.5 && !drivingCar && !flyingPlane;
+      $('gp-badge').innerHTML = '🎮 Controle: <b style="color:#4ade80">Conectado</b> • <span style="color:#38bdf8;cursor:pointer;text-decoration:underline" onclick="document.getElementById(\'gamepad-cfg-btn\').click()">Mapear</span>';
+      const btnVal = idx => {
+        const b = gp.buttons[idx];
+        return b ? (typeof b.value === 'number' ? b.value : (b.pressed ? 1 : 0)) : 0;
+      };
+      const isPressed = idx => btnVal(idx) > 0.35;
+      const justPressed = idx => {
+        const cur = isPressed(idx);
+        const was = !!gpPrevBtns[idx];
+        gpPrevBtns[idx] = cur;
+        return cur && !was;
+      };
+
+      // Modo de remapeamento ao vivo
+      if (gpModalOpen && gpListeningAction) {
+        for (let i = 0; i < gp.buttons.length; i++) {
+          if (justPressed(i)) {
+            gpMap[gpListeningAction] = i;
+            saveGpMap();
+            gpListeningAction = null;
+            $('gp-modal-status').textContent = `✅ Botão ${GP_BTN_NAMES[i] || i} vinculado com sucesso!`;
+            renderGpBindGrid();
+            break;
+          }
+        }
+      } else if (!gpModalOpen && !shopOpen && $('start-screen').style.display === 'none') {
+        const dz = v => Math.abs(v) > 0.16 ? v : 0;
+        gpMoveX = dz(gp.axes[0] || 0);
+        gpMoveY = dz(gp.axes[1] || 0);
+        yaw -= dz(gp.axes[2] || 0) * 2.5 * dt;
+        pitch = clamp(pitch + dz(gp.axes[3] || 0) * 1.9 * dt, -0.35, 1.15);
+
+        gpGas = btnVal(gpMap.fire);
+        gpBrake = btnVal(gpMap.aim);
+        gpTurbo = isPressed(gpMap.sprint);
+        gpJump = isPressed(gpMap.jump);
+        gpFire = isPressed(gpMap.fire) && !drivingCar && !flyingPlane;
+
+        // Mira com gatilho esquerdo (LT) quando a pé
+        if (!drivingCar && !flyingPlane) {
+          const wantAim = isPressed(gpMap.aim);
+          if (wantAim !== isAiming) {
+            isAiming = wantAim;
+            $('reticle').classList.toggle('visible', isAiming);
+          }
+        }
+
+        if (justPressed(gpMap.interact)) handleActionInteract();
+        if (justPressed(gpMap.weapon)) selectSlot(activeSlot + 1);
+        if (justPressed(gpMap.unstuck)) {
+          if (drivingCar) SFX.playHorn();
+          else unstuckPlayer();
+        }
+        if (justPressed(gpMap.shop)) {
+          if (drivingCar || flyingPlane) SFX.cycleRadio();
+          else openShopModal();
+        }
+        if (justPressed(gpMap.mission)) startQuickMission(flyingPlane ? 'cargo' : 'race');
+        if (justPressed(gpMap.airport)) $('tp-airport-btn').click();
+        if (justPressed(gpMap.time)) $('time-cycle-btn').click();
+        if (justPressed(gpMap.weather)) $('weather-cycle-btn').click();
+        if (justPressed(gpMap.menu)) $('menu-open-btn').click();
+      }
+      // Atualiza estado anterior de todos os botões
+      for (let i = 0; i < gp.buttons.length; i++) gpPrevBtns[i] = isPressed(i);
     }
 
     updateDayNightAndWeather(dt);
@@ -2059,7 +2198,8 @@
       p.y += vy * dt;
       if (p.y <= groundY) { p.y = groundY; vy = 0; }
 
-      if (isAiming) {
+      const shootingNow = !!(touchState.fire || gpFire);
+      if (isAiming || shootingNow) {
         face = yaw + Math.PI;
       } else if (len > 0.08) {
         const targetFace = Math.atan2(mx, mz);
@@ -2071,7 +2211,7 @@
       hero.position.copy(p);
       hero.rotation.set(0, face, 0);
 
-      // Animação articulada de caminhada / mira / soco
+      // Animação articulada de caminhada / mira / soco (braço nivelado apontando reto para frente)
       const tAnim = now * 0.001 * (run ? 13 : 8.5);
       const swing = len > 0.08 ? Math.sin(tAnim) * (run ? 0.85 : 0.55) : 0;
       rig.legL.hip.rotation.x = swing;
@@ -2080,11 +2220,14 @@
       rig.legR.knee.rotation.x = Math.max(0, swing * 0.7);
 
       if (activeSlot < 2) {
-        rig.armR.sh.rotation.x = -1.35 + recoil * 0.4;
-        rig.armL.sh.rotation.x = activeSlot === 0 ? -1.15 : -0.3;
-        rig.armL.sh.rotation.y = activeSlot === 0 ? 0.35 : 0;
+        const aimAngle = -Math.PI / 2 + clamp(pitch * 0.65, -0.45, 0.45);
+        rig.armR.sh.rotation.x = aimAngle - recoil * 0.22;
+        rig.armR.el.rotation.x = 0;
+        rig.armL.sh.rotation.x = activeSlot === 0 ? aimAngle + 0.12 : -0.35;
+        rig.armL.sh.rotation.y = activeSlot === 0 ? 0.38 : 0;
       } else {
         rig.armL.sh.rotation.x = -swing * 0.7;
+        rig.armL.sh.rotation.y = 0;
         rig.armR.sh.rotation.x = swing * 0.7 - (punchTimer > 0 ? Math.sin(punchTimer * 24) * 1.6 : 0);
       }
       recoil = damp(recoil, 0, 14, dt);
@@ -2096,10 +2239,10 @@
         if (activeSlot < 2) {
           fireCd = activeSlot === 0 ? 0.13 : 0.28;
           recoil = 1;
-          const dir = new THREE.Vector3(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch) + 0.04, -Math.cos(yaw) * Math.cos(pitch)).normalize();
-          const origin = new THREE.Vector3(p.x, p.y + 1.45, p.z).addScaledVector(dir, 0.9);
+          const dir = new THREE.Vector3(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch) + 0.03, -Math.cos(yaw) * Math.cos(pitch)).normalize();
+          const origin = new THREE.Vector3(p.x, p.y + 1.42, p.z).addScaledVector(dir, 0.95);
           fireBullet(origin, dir, true, localName);
-          addWantedLevel(0.25);
+          reportCrime(activeSlot === 0 ? 34 : 26);
           if (peer) broadcastNet({ t: 'shoot', ox: origin.x, oy: origin.y, oz: origin.z, dx: dir.x, dy: dir.y, dz: dir.z, name: localName });
         } else {
           fireCd = 0.42;
@@ -2139,108 +2282,75 @@
           c.yaw += steerIn * c.spec.turnRate * Math.sign(c.speed) * grip * dt;
         }
 
-        const nx = c.x + Math.sin(c.yaw) * c.speed * dt;
-        const nz = c.z + Math.cos(c.yaw) * c.speed * dt;
-        if (!carCollidesOBB(nx, nz, c.yaw, 2.0, 4.4)) {
-          c.x = nx; c.z = nz;
-        } else {
-          if (Math.abs(c.speed) > 8) SFX.playCrash(clamp(Math.abs(c.speed) / 30, 0.2, 1));
-          c.speed *= -0.35;
-        }
-        c.y = ht(c.x, c.z);
-        p.set(c.x, c.y, c.z);
-
-        $('spd-cnt').textContent = Math.round(Math.abs(c.speed) * 3.6);
-        $('nitro-fill').style.width = c.nitro + '%';
-        $('car-hp-cnt').textContent = Math.round((c.hp / c.maxHp) * 100);
-        SFX.updateEngine(true, Math.abs(c.speed) / c.spec.maxSpeed, turbo, false);
-      } else if (c.ai) {
-        // Tráfego urbano autônomo
-        const targetSpd = 12.5;
-        c.speed = damp(c.speed, targetSpd, 2, dt);
-        const nx = c.x + Math.sin(c.yaw) * c.speed * dt;
-        const nz = c.z + Math.cos(c.yaw) * c.speed * dt;
-        if (!carCollidesOBB(nx, nz, c.yaw, 2.0, 4.4) && Math.abs(nx - CX) < 215 && Math.abs(nz - CZ) < 215) {
-          c.x = nx; c.z = nz;
-        } else {
-          c.yaw += Math.PI / 2;
-        }
-        c.y = ht(c.x, c.z);
-      }
-
-      c.mesh.position.set(c.x, c.y, c.z);
-      c.mesh.rotation.y = c.yaw;
-      if (c.mesh.userData.wheels) {
-        c.mesh.userData.wheels.forEach(w => { w.rotation.x += c.speed * dt * 2.2; });
-      }
+    // 4. Polícia Tática, Colisão de Viaturas & Policiais a Pé Atirando
+    if (wantedLevel === 0 && wantedHeat > 0) {
+      wantedHeat = Math.max(0, wantedHeat - 6 * dt);
     }
-
-    // 3. Atualização dos Aviões
-    for (const pl of planes) {
-      if (pl === flyingPlane) {
-        const gas = (keys['Space'] || keys['KeyW'] || touchState.gas ? 1 : 0) + gpGas;
-        const brake = (keys['KeyS'] || touchState.brake ? 1 : 0) + gpBrake;
-        const yawIn = (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0) - (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0) - touchState.moveX - gpMoveX;
-        const pitchIn = (keys['ArrowDown'] || keys['KeyS'] ? 1 : 0) - (keys['ArrowUp'] ? 1 : 0);
-        const turbo = !!(keys['ShiftLeft'] || keys['ShiftRight'] || touchState.nitro || gpTurbo) && pl.nitro > 2;
-
-        if (turbo && gas > 0.1) pl.nitro = Math.max(0, pl.nitro - 20 * dt);
-        else pl.nitro = Math.min(100, pl.nitro + 8 * dt);
-
-        if (gas > 0.05) pl.speed = Math.min(pl.maxSpeed * (turbo ? 1.3 : 1), pl.speed + 24 * gas * dt);
-        else if (brake > 0.05 && pl.y <= ht(pl.x, pl.z) + 0.5) pl.speed = Math.max(0, pl.speed - 25 * dt);
-        else pl.speed = damp(pl.speed, 0, 0.45, dt);
-
-        pl.yaw += yawIn * 1.15 * dt;
-        pl.roll = damp(pl.roll, -yawIn * 0.45, 5, dt);
-
-        const lift = clamp((pl.speed - 24) / 30, 0, 1);
-        if (lift > 0.2) {
-          pl.pitch = clamp(pl.pitch + pitchIn * 0.85 * dt, -0.55, 0.65);
-        } else {
-          pl.pitch = damp(pl.pitch, 0, 4, dt);
-        }
-
-        pl.x += Math.sin(pl.yaw) * Math.cos(pl.pitch) * pl.speed * dt;
-        pl.z += Math.cos(pl.yaw) * Math.cos(pl.pitch) * pl.speed * dt;
-        pl.y += (Math.sin(pl.pitch) * pl.speed - (1 - lift) * 6.5) * dt;
-
-        const gY = ht(pl.x, pl.z);
-        if (pl.y < gY) {
-          pl.y = gY;
-          if (pl.pitch < -0.25) pl.pitch = 0;
-        }
-        p.set(pl.x, pl.y, pl.z);
-        $('spd-cnt').textContent = Math.round(pl.speed * 3.6);
-        $('alt-cnt').textContent = Math.max(0, Math.round(pl.y - GY));
-        $('nitro-fill').style.width = pl.nitro + '%';
-        SFX.updateEngine(true, pl.speed / pl.maxSpeed, turbo, true);
-      }
-      pl.mesh.position.set(pl.x, pl.y, pl.z);
-      pl.mesh.rotation.set(-pl.pitch, pl.yaw, pl.roll, 'YXZ');
-    }
-
-    // 4. Polícia & Estrelas de Procurado
     if (wantedLevel > 0) {
       wantedDecayTimer -= dt;
       if (wantedDecayTimer <= 0) {
         wantedLevel = Math.max(0, wantedLevel - 1);
-        wantedDecayTimer = 18;
+        wantedDecayTimer = 20;
         updateWantedStarsHud();
         if (wantedLevel === 0) {
-          policeCars.forEach(pc => { pc.active = false; pc.mesh.visible = false; });
+          clearPoliceForce();
           showToast('🚓 Você despistou a polícia!');
         }
       }
       for (const pc of policeCars) {
         if (!pc.active) continue;
+        const distToPlayer = Math.hypot(p.x - pc.x, p.z - pc.z);
         const targetAng = Math.atan2(p.x - pc.x, p.z - pc.z);
-        pc.yaw += angleDiff(pc.yaw, targetAng) * Math.min(1, 3.2 * dt);
-        pc.speed = damp(pc.speed, 26 + wantedLevel * 2.2, 2.5, dt);
-        const nx = pc.x + Math.sin(pc.yaw) * pc.speed * dt;
-        const nz = pc.z + Math.cos(pc.yaw) * pc.speed * dt;
-        if (!carCollidesOBB(nx, nz, pc.yaw, 2.0, 4.4)) { pc.x = nx; pc.z = nz; }
-        else { pc.yaw += 0.8; }
+
+        // Viatura persegue, para a ~14m e desembarca o policial para atirar
+        if (!pc.deployed) {
+          pc.yaw += angleDiff(pc.yaw, targetAng) * Math.min(1, 3.6 * dt);
+          const desiredSpd = distToPlayer > 14 ? (27 + wantedLevel * 2.2) : 0;
+          pc.speed = damp(pc.speed, desiredSpd, 3.0, dt);
+          const nx = pc.x + Math.sin(pc.yaw) * pc.speed * dt;
+          const nz = pc.z + Math.cos(pc.yaw) * pc.speed * dt;
+          if (!carCollidesOBB(nx, nz, pc.yaw, 2.0, 4.4)) { pc.x = nx; pc.z = nz; }
+          else { pc.yaw += 0.85; pc.speed *= 0.4; }
+
+          // Colisão física real entre viatura e veículo do jogador
+          if (drivingCar && distToPlayer < 3.8) {
+            const pushAng = Math.atan2(drivingCar.x - pc.x, drivingCar.z - pc.z);
+            drivingCar.x += Math.sin(pushAng) * 0.45;
+            drivingCar.z += Math.cos(pushAng) * 0.45;
+            drivingCar.hp = Math.max(0, drivingCar.hp - 14 * dt);
+            if (Math.abs(pc.speed) > 6) {
+              SFX.playCrash(0.5);
+              pc.speed *= -0.4;
+            }
+          } else if (!drivingCar && distToPlayer < 2.6) {
+            takePlayerDamage(16 * dt, 'Viatura Policial');
+          }
+
+          // Desembarca policial armado ao chegar perto
+          if (distToPlayer <= 16 && pc.speed < 4) {
+            pc.deployed = true;
+            const cop = policeCops[pc.idx];
+            if (cop) {
+              cop.active = true;
+              cop.hp = 60;
+              cop.x = pc.x - Math.cos(pc.yaw) * 2.1;
+              cop.z = pc.z + Math.sin(pc.yaw) * 2.1;
+              cop.y = ht(cop.x, cop.z);
+              cop.shootCd = 0.9;
+              cop.rig.root.visible = true;
+              SFX.playDoor();
+            }
+          }
+        } else {
+          pc.speed = damp(pc.speed, 0, 5, dt);
+          // Se o jogador fugir para longe (> 42m), policial volta para a viatura e retoma perseguição
+          const cop = policeCops[pc.idx];
+          if (distToPlayer > 42 && (!cop || !cop.active || Math.hypot(cop.x - pc.x, cop.z - pc.z) < 8)) {
+            pc.deployed = false;
+            if (cop) { cop.active = false; cop.rig.root.visible = false; }
+          }
+        }
+
         pc.y = ht(pc.x, pc.z);
         pc.mesh.position.set(pc.x, pc.y, pc.z);
         pc.mesh.rotation.y = pc.yaw;
@@ -2250,8 +2360,41 @@
           pc.mesh.userData.sirenL.material.color.setHex(fl ? 0xef4444 : 0x450a0a);
           pc.mesh.userData.sirenR.material.color.setHex(!fl ? 0x3b82f6 : 0x172554);
         }
-        if (Math.hypot(pc.x - p.x, pc.z - p.z) < 3.4) {
-          takePlayerDamage(12 * dt, 'Polícia');
+      }
+
+      // IA dos Policiais a Pé (correm, apontam arma e atiram)
+      for (const cop of policeCops) {
+        if (!cop.active) continue;
+        const dx = p.x - cop.x, dz = p.z - cop.z;
+        const dist = Math.hypot(dx, dz);
+        const targetFace = Math.atan2(dx, dz);
+        cop.face += angleDiff(cop.face, targetFace) * Math.min(1, 10 * dt);
+
+        if (dist > 11 && dist < 55) {
+          const spd = 6.2;
+          const nx = cop.x + Math.sin(cop.face) * spd * dt;
+          const nz = cop.z + Math.cos(cop.face) * spd * dt;
+          if (!pointHitsBox(nx, cop.y, cop.z)) cop.x = nx;
+          if (!pointHitsBox(cop.x, cop.y, nz)) cop.z = nz;
+          const sw = Math.sin(now * 0.011 + cop.idx) * 0.65;
+          cop.rig.legL.hip.rotation.x = sw;
+          cop.rig.legR.hip.rotation.x = -sw;
+        } else {
+          cop.rig.legL.hip.rotation.x = 0;
+          cop.rig.legR.hip.rotation.x = 0;
+        }
+        cop.y = ht(cop.x, cop.z);
+        cop.rig.root.position.set(cop.x, cop.y, cop.z);
+        cop.rig.root.rotation.y = cop.face;
+        cop.rig.armR.sh.rotation.x = -Math.PI / 2;
+
+        cop.shootCd -= dt;
+        if (cop.shootCd <= 0 && dist < 38) {
+          cop.shootCd = Math.max(0.75, 1.8 - wantedLevel * 0.2);
+          const origin = new THREE.Vector3(cop.x, cop.y + 1.4, cop.z);
+          const targetPt = new THREE.Vector3(p.x + (Math.random() - 0.5) * 1.4, p.y + 1.1, p.z + (Math.random() - 0.5) * 1.4);
+          const dir = targetPt.sub(origin).normalize();
+          fireBullet(origin.addScaledVector(dir, 0.8), dir, false, 'Polícia');
         }
       }
     }
@@ -2320,20 +2463,51 @@
       b.m.position.copy(b.pos);
 
       let hit = false;
-      for (const c of cars) {
-        if (c.destroyed) continue;
-        if (Math.hypot(b.pos.x - c.x, b.pos.z - c.z) < 2.1 && Math.abs(b.pos.y - (c.y + 0.8)) < 1.3) {
+      // Colisão de tiros dos policiais contra o jogador
+      if (!b.fromLocal && b.shooterName === 'Polícia') {
+        if (Math.hypot(b.pos.x - p.x, b.pos.z - p.z) < 0.9 && Math.abs(b.pos.y - (p.y + 1.0)) < 1.1) {
           hit = true;
-          c.hp -= 18;
-          spawnBurst(b.pos, 0xfbbf24, 6, 5);
-          if (c.hp <= 0) {
-            c.destroyed = true; c.mesh.visible = false; c.respawnTimer = 25;
-            spawnBurst(new THREE.Vector3(c.x, c.y + 1, c.z), 0xef4444, 24, 12);
-            SFX.playExplosion();
-            if (c === drivingCar) exitCar(1, true);
-            if (b.fromLocal) addWantedLevel(1);
+          spawnBurst(b.pos, 0xef4444, 8, 5);
+          takePlayerDamage(12, 'Polícia');
+        }
+      }
+
+      // Colisão de tiros do jogador contra policiais a pé
+      if (!hit && b.fromLocal) {
+        for (const cop of policeCops) {
+          if (!cop.active) continue;
+          if (Math.hypot(b.pos.x - cop.x, b.pos.z - cop.z) < 0.9 && Math.abs(b.pos.y - (cop.y + 1.0)) < 1.1) {
+            hit = true;
+            cop.hp -= activeSlot === 0 ? 25 : 35;
+            spawnBurst(b.pos, 0xef4444, 10, 6);
+            if (cop.hp <= 0) {
+              cop.active = false;
+              cop.rig.root.visible = false;
+              garageData.kills++;
+              addMoney(120, 'Policial neutralizado');
+              reportCrime(65);
+            }
+            break;
           }
-          break;
+        }
+      }
+
+      if (!hit) {
+        for (const c of cars) {
+          if (c.destroyed) continue;
+          if (Math.hypot(b.pos.x - c.x, b.pos.z - c.z) < 2.1 && Math.abs(b.pos.y - (c.y + 0.8)) < 1.3) {
+            hit = true;
+            c.hp -= 18;
+            spawnBurst(b.pos, 0xfbbf24, 6, 5);
+            if (c.hp <= 0) {
+              c.destroyed = true; c.mesh.visible = false; c.respawnTimer = 25;
+              spawnBurst(new THREE.Vector3(c.x, c.y + 1, c.z), 0xef4444, 24, 12);
+              SFX.playExplosion();
+              if (c === drivingCar) exitCar(1, true);
+              if (b.fromLocal) reportCrime(100);
+            }
+            break;
+          }
         }
       }
 
