@@ -2095,6 +2095,71 @@
 
     // Ruas e Aeroporto
     mmCtx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
+    mmCtx.lineWidth = 3.5;
+    for (const l of L) {
+      const [x1, y1] = toMM(CX + l, CZ - 220);
+      const [x2, y2] = toMM(CX + l, CZ + 220);
+      mmCtx.beginPath(); mmCtx.moveTo(x1, y1); mmCtx.lineTo(x2, y2); mmCtx.stroke();
+      const [x3, y3] = toMM(CX - 220, CZ + l);
+      const [x4, y4] = toMM(CX + 220, CZ + l);
+      mmCtx.beginPath(); mmCtx.moveTo(x3, y3); mmCtx.lineTo(x4, y4); mmCtx.stroke();
+    }
+    const [ax1, ay1] = toMM(AX + 22, AZ - 145);
+    const [ax2, ay2] = toMM(AX + 22, AZ + 145);
+    mmCtx.strokeStyle = '#38bdf8'; mmCtx.lineWidth = 6;
+    mmCtx.beginPath(); mmCtx.moveTo(ax1, ay1); mmCtx.lineTo(ax2, ay2); mmCtx.stroke();
+
+    // Carros & Polícia
+    for (const c of cars) {
+      if (c.destroyed) continue;
+      const [mx, my] = toMM(c.x, c.z);
+      mmCtx.fillStyle = c === drivingCar ? '#4ade80' : '#94a3b8';
+      mmCtx.fillRect(mx - 2, my - 2, 4, 4);
+    }
+    for (const pc of policeCars) {
+      if (!pc.active) continue;
+      const [mx, my] = toMM(pc.x, pc.z);
+      mmCtx.fillStyle = Math.sin(pc.sirenPhase) > 0 ? '#ef4444' : '#3b82f6';
+      mmCtx.beginPath(); mmCtx.arc(mx, my, 3.5, 0, Math.PI * 2); mmCtx.fill();
+    }
+    for (const cop of policeCops) {
+      if (!cop.active) continue;
+      const [mx, my] = toMM(cop.x, cop.z);
+      mmCtx.fillStyle = '#f87171';
+      mmCtx.beginPath(); mmCtx.arc(mx, my, 2.5, 0, Math.PI * 2); mmCtx.fill();
+    }
+
+    // Missão & Jogadores Online
+    if (activeMission) {
+      const pt = activeMission.points[activeMission.idx];
+      const [mx, my] = toMM(pt.x, pt.z);
+      mmCtx.fillStyle = '#facc15';
+      mmCtx.beginPath(); mmCtx.arc(mx, my, 5, 0, Math.PI * 2); mmCtx.fill();
+    }
+    remotePlayers.forEach(rp => {
+      const [mx, my] = toMM(rp.x, rp.z);
+      mmCtx.fillStyle = '#38bdf8';
+      mmCtx.beginPath(); mmCtx.arc(mx, my, 4, 0, Math.PI * 2); mmCtx.fill();
+    });
+
+    mmCtx.restore();
+    mmCtx.fillStyle = '#ffffff';
+    mmCtx.beginPath();
+    mmCtx.moveTo(cx, cy - 6);
+    mmCtx.lineTo(cx - 4.5, cy + 5);
+    mmCtx.lineTo(cx + 4.5, cy + 5);
+    mmCtx.closePath();
+    mmCtx.fill();
+  }
+
+  let lastTime = performance.now();
+  let netSyncTimer = 0;
+
+  function animate(now) {
+    requestAnimationFrame(animate);
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+
     // Leitura 100% Mapeada do Gamepad
     const gps = navigator.getGamepads ? navigator.getGamepads() : [];
     const gp = gps && Array.from(gps).find(g => g && g.connected);
@@ -2281,6 +2346,93 @@
         if (Math.abs(c.speed) > 0.5) {
           c.yaw += steerIn * c.spec.turnRate * Math.sign(c.speed) * grip * dt;
         }
+
+        const nx = c.x + Math.sin(c.yaw) * c.speed * dt;
+        const nz = c.z + Math.cos(c.yaw) * c.speed * dt;
+        if (!carCollidesOBB(nx, nz, c.yaw, 2.0, 4.4)) {
+          c.x = nx; c.z = nz;
+        } else {
+          if (Math.abs(c.speed) > 8) {
+            SFX.playCrash(clamp(Math.abs(c.speed) / 30, 0.2, 1));
+            c.hp = Math.max(0, c.hp - Math.abs(c.speed) * 0.45);
+          }
+          c.speed *= -0.35;
+        }
+
+        c.y = ht(c.x, c.z);
+        p.set(c.x, c.y, c.z);
+        SFX.updateEngine(true, Math.abs(c.speed) / c.spec.maxSpeed, turbo, false);
+        $('spd-cnt').textContent = Math.round(Math.abs(c.speed) * 3.6);
+        $('nitro-fill').style.width = c.nitro + '%';
+        $('car-hp-cnt').textContent = Math.round((c.hp / c.maxHp) * 100);
+
+        if (c.hp <= 0) {
+          c.destroyed = true; c.mesh.visible = false; c.respawnTimer = 25;
+          spawnBurst(new THREE.Vector3(c.x, c.y + 1, c.z), 0xef4444, 24, 12);
+          SFX.playExplosion();
+          exitCar(1, true);
+        }
+      } else if (c.ai) {
+        const nx = c.x + Math.sin(c.yaw) * c.speed * dt;
+        const nz = c.z + Math.cos(c.yaw) * c.speed * dt;
+        if (Math.abs(nx - CX) > 215 || Math.abs(nz - CZ) > 215 || carCollidesOBB(nx, nz, c.yaw, 2.0, 4.4)) {
+          c.yaw += Math.PI * 0.5;
+        } else {
+          c.x = nx; c.z = nz;
+        }
+        c.y = ht(c.x, c.z);
+      }
+
+      c.mesh.position.set(c.x, c.y, c.z);
+      c.mesh.rotation.y = c.yaw;
+      if (c.mesh.userData.wheels) {
+        for (const w of c.mesh.userData.wheels) w.rotation.x += c.speed * dt * 1.6;
+      }
+    }
+
+    // 3. Atualização dos Aviões (Aeroporto e Voo 3D)
+    for (const pl of planes) {
+      if (pl === flyingPlane) {
+        const gas = (keys['Space'] || keys['KeyW'] || keys['ArrowUp'] || touchState.gas ? 1 : 0) + gpGas;
+        const brake = (keys['KeyS'] || keys['ArrowDown'] || touchState.brake ? 1 : 0) + gpBrake;
+        const pitchIn = (keys['KeyS'] ? 1 : 0) - (keys['KeyW'] ? 1 : 0) + gpMoveY + touchState.moveY;
+        const turnIn = (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0) - (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0) - gpMoveX - touchState.moveX;
+        const turbo = !!(keys['ShiftLeft'] || keys['ShiftRight'] || touchState.nitro || gpTurbo) && pl.nitro > 2;
+
+        if (turbo && gas > 0.1) pl.nitro = Math.max(0, pl.nitro - 20 * dt);
+        else pl.nitro = Math.min(100, pl.nitro + 8 * dt);
+
+        const maxSpd = pl.maxSpeed * (turbo ? 1.3 : 1);
+        if (gas > 0.05) pl.speed = Math.min(maxSpd, pl.speed + 28 * gas * dt);
+        else if (brake > 0.05) pl.speed = Math.max(0, pl.speed - 24 * brake * dt);
+        else pl.speed = damp(pl.speed, 0, 0.35, dt);
+
+        pl.yaw += turnIn * 1.4 * dt;
+        pl.roll = damp(pl.roll, -turnIn * 0.55, 5, dt);
+        if (pl.speed > 24) {
+          pl.pitch = clamp(pl.pitch + pitchIn * 1.1 * dt, -0.55, 0.65);
+        } else {
+          pl.pitch = damp(pl.pitch, 0, 4, dt);
+        }
+
+        pl.x += Math.sin(pl.yaw) * Math.cos(pl.pitch) * pl.speed * dt;
+        pl.z += Math.cos(pl.yaw) * Math.cos(pl.pitch) * pl.speed * dt;
+        pl.y += Math.sin(pl.pitch) * pl.speed * dt;
+
+        const floorY = ht(pl.x, pl.z);
+        if (pl.y <= floorY) {
+          pl.y = floorY;
+          if (pl.pitch < 0) pl.pitch = 0;
+        }
+        p.set(pl.x, pl.y, pl.z);
+        SFX.updateEngine(true, pl.speed / pl.maxSpeed, turbo, true);
+        $('spd-cnt').textContent = Math.round(pl.speed * 3.6);
+        $('alt-cnt').textContent = Math.max(0, Math.round(pl.y - GY));
+        $('nitro-fill').style.width = pl.nitro + '%';
+      }
+      pl.mesh.position.set(pl.x, pl.y, pl.z);
+      pl.mesh.rotation.set(-pl.pitch, pl.yaw, pl.roll, 'YXZ');
+    }
 
     // 4. Polícia Tática, Colisão de Viaturas & Policiais a Pé Atirando
     if (wantedLevel === 0 && wantedHeat > 0) {
